@@ -1,14 +1,29 @@
 """
-Ollama LLM Interface
+Gemini LLM Interface
 AI CV Analyzer
 
-Provides a safe interface to a locally running Ollama model.
+Provides a safe interface to Google Gemini for CV question answering.
+
+The class name OllamaLLM is preserved so the rest of the project
+does not need to be changed.
 """
 
-import requests
+import os
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+
+load_dotenv()
 
 
 class OllamaLLM:
+    """
+    Gemini-backed LLM interface.
+
+    The class name is intentionally kept as OllamaLLM for
+    compatibility with the existing application.
+    """
 
     # ========================================================
     # INITIALIZATION
@@ -16,209 +31,80 @@ class OllamaLLM:
 
     def __init__(
         self,
-        model="llama3.2:3b",
-        host="http://localhost:11434",
+        model="gemini-3.6-flash",
         timeout=300
     ):
 
         self.model = model
-
-        self.host = host.rstrip("/")
-
         self.timeout = timeout
 
-        print(
-            "Initializing Ollama LLM..."
+        # ----------------------------------------------------
+        # Get API key
+        # ----------------------------------------------------
+
+        api_key = os.getenv("GEMINI_API_KEY")
+
+        # Streamlit Cloud secrets
+        if not api_key:
+            try:
+                import streamlit as st
+                api_key = st.secrets.get("GEMINI_API_KEY")
+            except Exception:
+                api_key = None
+
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY is missing. "
+                "Add it to .env or Streamlit Cloud Secrets."
+            )
+
+        # ----------------------------------------------------
+        # Create Gemini client
+        # ----------------------------------------------------
+
+        self.client = genai.Client(
+            api_key=api_key
         )
 
-        print(
-            f"Model: {self.model}"
-        )
-
-        print(
-            f"Timeout: {self.timeout} seconds"
-        )
-
-        self.check_connection()
+        print()
+        print("Initializing Gemini LLM...")
+        print(f"Model: {self.model}")
+        print(f"Timeout: {self.timeout} seconds")
+        print("Gemini client initialized successfully!")
 
 
     # ========================================================
-    # CHECK OLLAMA CONNECTION
+    # CHECK CONNECTION
     # ========================================================
 
     def check_connection(self):
 
         try:
 
-            response = requests.get(
-
-                f"{self.host}/api/tags",
-
-                timeout=10
-
-            )
-
-            response.raise_for_status()
-
-            data = response.json()
-
-            models = data.get(
-                "models",
-                []
-            )
-
-            available_models = [
-
-                model.get(
-                    "name",
-                    ""
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents="Reply with exactly: CONNECTION_OK",
+                config=types.GenerateContentConfig(
+                    max_output_tokens=20
                 )
-
-                for model in models
-
-            ]
-
-
-            # ------------------------------------------------
-            # Exact model exists
-            # ------------------------------------------------
-
-            if self.model in available_models:
-
-                print(
-                    "Ollama connection successful!"
-                )
-
-                return
-
-
-            # ------------------------------------------------
-            # Search for similar model
-            # ------------------------------------------------
-
-            model_base = (
-                self.model.split(":")[0]
             )
 
-            matching_models = [
+            if response.text:
 
-                model_name
+                print("Gemini connection successful!")
 
-                for model_name
-                in available_models
+                return True
 
-                if model_name.startswith(
-                    model_base
-                )
-
-            ]
-
-
-            if matching_models:
-
-                print()
-
-                print(
-                    f"WARNING: Exact model "
-                    f"'{self.model}' was not found."
-                )
-
-                print(
-                    "Similar installed model(s):"
-                )
-
-                for model_name in matching_models:
-
-                    print(
-                        f"  - {model_name}"
-                    )
-
-                print()
-
-                print(
-                    f"If necessary, run:"
-                )
-
-                print(
-                    f"ollama pull {self.model}"
-                )
-
-                return
-
-
-            # ------------------------------------------------
-            # No matching model
-            # ------------------------------------------------
-
-            print()
-
-            print(
-                f"WARNING: Model "
-                f"'{self.model}' was not found."
-            )
-
-            print()
-
-            print(
-                "Available models:"
-            )
-
-            if available_models:
-
-                for model_name in available_models:
-
-                    print(
-                        f"  - {model_name}"
-                    )
-
-            else:
-
-                print(
-                    "  No models found."
-                )
-
-            print()
-
-            print(
-                f"Run:"
-            )
-
-            print(
-                f"ollama pull {self.model}"
-            )
-
-
-        except requests.exceptions.ConnectionError:
-
-            raise RuntimeError(
-
-                "\nCould not connect to Ollama.\n\n"
-
-                "Make sure Ollama is running.\n\n"
-
-                "Test it using:\n"
-
-                "ollama run llama3.2:3b"
-
-            )
-
-
-        except requests.exceptions.Timeout:
-
-            raise RuntimeError(
-
-                "Ollama connection check timed out."
-
-            )
-
+            return False
 
         except Exception as e:
 
-            raise RuntimeError(
+            print()
+            print("WARNING: Could not verify Gemini connection.")
+            print(f"Reason: {e}")
+            print()
 
-                f"Could not connect to Ollama: {e}"
-
-            )
+            return False
 
 
     # ========================================================
@@ -237,21 +123,13 @@ class OllamaLLM:
 
         if question is None:
 
-            return (
-                "Please enter a question."
-            )
+            return "Please enter a question."
 
-
-        question = str(
-            question
-        ).strip()
-
+        question = str(question).strip()
 
         if not question:
 
-            return (
-                "Please enter a question."
-            )
+            return "Please enter a question."
 
 
         # ----------------------------------------------------
@@ -262,19 +140,13 @@ class OllamaLLM:
 
             context = ""
 
-
-        context = str(
-            context
-        ).strip()
-
+        context = str(context).strip()
 
         if not context:
 
             return (
-
                 "The CV does not provide enough "
                 "information to answer this question."
-
             )
 
 
@@ -342,115 +214,37 @@ If the requested information is not present in the context, say:
 
 
         # ====================================================
-        # OLLAMA REQUEST
-        # ====================================================
-
-        payload = {
-
-            "model": self.model,
-
-            "messages": [
-
-                {
-                    "role": "system",
-
-                    "content":
-                        system_prompt
-
-                },
-
-                {
-                    "role": "user",
-
-                    "content":
-                        user_prompt
-
-                }
-
-            ],
-
-            "stream": False,
-
-            "options": {
-
-                "temperature": 0.1,
-
-                "top_p": 0.9,
-
-                # Prevent unnecessarily long answers.
-                "num_predict": 300
-
-            }
-
-        }
-
-
-        # ====================================================
-        # SEND REQUEST
+        # SEND REQUEST TO GEMINI
         # ====================================================
 
         print()
-
-        print(
-            "Sending request to Ollama..."
-        )
-
-        print(
-            f"Model: {self.model}"
-        )
-
-        print(
-            f"Timeout: {self.timeout} seconds"
-        )
+        print("Sending request to Gemini...")
+        print(f"Model: {self.model}")
+        print(f"Timeout: {self.timeout} seconds")
 
 
         try:
 
-            response = requests.post(
+            response = self.client.models.generate_content(
 
-                f"{self.host}/api/chat",
+                model=self.model,
 
-                json=payload,
+                contents=user_prompt,
 
-                timeout=self.timeout
+                config=types.GenerateContentConfig(
 
+                    system_instruction=system_prompt,
+
+                    max_output_tokens=600
+                )
             )
-
-
-            response.raise_for_status()
-
-
-            data = response.json()
 
 
             # ------------------------------------------------
-            # Extract message
+            # Extract answer
             # ------------------------------------------------
 
-            message = data.get(
-
-                "message",
-
-                {}
-
-            )
-
-
-            if not isinstance(
-                message,
-                dict
-            ):
-
-                message = {}
-
-
-            answer = message.get(
-
-                "content",
-
-                ""
-
-            )
+            answer = response.text
 
 
             if answer is None:
@@ -458,9 +252,7 @@ If the requested information is not present in the context, say:
                 answer = ""
 
 
-            answer = str(
-                answer
-            ).strip()
+            answer = str(answer).strip()
 
 
             # ------------------------------------------------
@@ -470,74 +262,28 @@ If the requested information is not present in the context, say:
             if not answer:
 
                 return (
-
                     "The CV does not provide enough "
                     "information to answer this question."
-
                 )
 
 
-            print(
-                "Ollama response received successfully!"
-            )
-
+            print("Gemini response received successfully!")
 
             return answer
 
 
         # ====================================================
-        # CONNECTION ERROR
-        # ====================================================
-
-        except requests.exceptions.ConnectionError:
-
-            return (
-
-                "Error: Could not connect to Ollama. "
-                "Please make sure Ollama is running."
-
-            )
-
-
-        # ====================================================
-        # TIMEOUT
-        # ====================================================
-
-        except requests.exceptions.Timeout:
-
-            return (
-
-                "Error: Ollama took longer than "
-                f"{self.timeout} seconds to generate "
-                "the answer."
-
-            )
-
-
-        # ====================================================
-        # HTTP ERROR
-        # ====================================================
-
-        except requests.exceptions.HTTPError as e:
-
-            return (
-
-                "Error: Ollama returned an HTTP error: "
-                f"{e}"
-
-            )
-
-
-        # ====================================================
-        # GENERAL ERROR
+        # ERROR HANDLING
         # ====================================================
 
         except Exception as e:
 
+            print()
+            print("Gemini request failed.")
+            print(f"{type(e).__name__}: {e}")
+
             return (
-
                 f"Error generating answer: {e}"
-
             )
 
 
@@ -548,21 +294,9 @@ If the requested information is not present in the context, say:
 if __name__ == "__main__":
 
     print()
-
-    print(
-        "=" * 60
-    )
-
-    print(
-        "OLLAMA LLM TEST"
-    )
-
-    print(
-        "=" * 60
-    )
-
-
-    llm = None
+    print("=" * 60)
+    print("GEMINI LLM TEST")
+    print("=" * 60)
 
 
     try:
@@ -603,22 +337,13 @@ Credit Card Fraud Detection, and RAG Chatbot.
         # ----------------------------------------------------
 
         test_question = (
-
-            "What technical skills "
-            "does the candidate have?"
-
+            "What technical skills does the candidate have?"
         )
 
 
         print()
-
-        print(
-            "Question:"
-        )
-
-        print(
-            test_question
-        )
+        print("Question:")
+        print(test_question)
 
 
         # ----------------------------------------------------
@@ -626,66 +351,31 @@ Credit Card Fraud Detection, and RAG Chatbot.
         # ----------------------------------------------------
 
         answer = llm.generate(
-
             question=test_question,
-
             context=test_context
-
         )
 
 
         print()
+        print("=" * 60)
+        print("ANSWER")
+        print("=" * 60)
 
-        print(
-            "=" * 60
-        )
-
-        print(
-            "ANSWER"
-        )
-
-        print(
-            "=" * 60
-        )
-
-        print(
-            answer
-        )
-
+        print(answer)
 
         print()
-
-        print(
-            "=" * 60
-        )
-
-        print(
-            "OLLAMA TEST COMPLETE"
-        )
-
-        print(
-            "=" * 60
-        )
+        print("=" * 60)
+        print("GEMINI TEST COMPLETE")
+        print("=" * 60)
 
 
     except Exception as e:
 
         print()
+        print("=" * 60)
+        print("GEMINI TEST FAILED")
+        print("=" * 60)
 
-        print(
-            "=" * 60
-        )
-
-        print(
-            "OLLAMA TEST FAILED"
-        )
-
-        print(
-            "=" * 60
-        )
-
-        print(
-            f"{type(e).__name__}: {e}"
-        )
+        print(f"{type(e).__name__}: {e}")
 
         raise

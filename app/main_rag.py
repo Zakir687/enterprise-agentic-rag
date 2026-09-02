@@ -38,7 +38,7 @@ class RAGSystem:
         self.reranker = Reranker()
 
         print()
-        print("Loading Ollama LLM...")
+        print("Loading Gemini LLM...")
         self.llm = OllamaLLM()
 
         print()
@@ -649,7 +649,7 @@ Do not invent facts that are not present in the sources.
         # ---------------------------------------------------------
 
         print()
-        print("Generating answer with Ollama...")
+        print("Generating answer with Gemini...")
 
         try:
             answer = self.llm.generate(
