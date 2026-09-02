@@ -1,27 +1,61 @@
+# ============================================================
+# AI CV ANALYZER
+# STREAMLIT FRONTEND
+# ============================================================
+
 import streamlit as st
 from pathlib import Path
 import sys
+import io
+import hashlib
+import re
+import html
 
 
 # ============================================================
 # PROJECT SETUP
 # ============================================================
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+THIS_FILE = Path(__file__).resolve()
+
+
+if (
+    (THIS_FILE.parent / "scripts").exists()
+    and (THIS_FILE.parent / "app").exists()
+):
+    PROJECT_ROOT = THIS_FILE.parent
+
+elif (
+    (THIS_FILE.parent.parent / "scripts").exists()
+    and (THIS_FILE.parent.parent / "app").exists()
+):
+    PROJECT_ROOT = THIS_FILE.parent.parent
+
+else:
+    PROJECT_ROOT = THIS_FILE.parent
+
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
 # ============================================================
-# PAGE CONFIG
+# IMPORTS
+# ============================================================
+
+from pypdf import PdfReader
+from scripts.index_documents import index_single_document
+
+
+# ============================================================
+# PAGE CONFIGURATION
 # ============================================================
 
 st.set_page_config(
     page_title="AI CV Analyzer",
     page_icon="🧠",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 
@@ -29,31 +63,184 @@ st.set_page_config(
 # SESSION STATE
 # ============================================================
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+DEFAULT_CANDIDATE = {
+    "name": "No CV selected",
+    "id": "no_candidate",
+    "document": "Upload a PDF CV to begin",
+}
+
 
 if "rag" not in st.session_state:
     st.session_state.rag = None
 
+
 if "rag_error" not in st.session_state:
     st.session_state.rag_error = None
+
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+
+if "candidate" not in st.session_state:
+    st.session_state.candidate = DEFAULT_CANDIDATE.copy()
+
+
+if "uploaded_hash" not in st.session_state:
+    st.session_state.uploaded_hash = None
+
+
+if "indexed_hash" not in st.session_state:
+    st.session_state.indexed_hash = None
+
 
 if "uploaded_name" not in st.session_state:
     st.session_state.uploaded_name = None
 
-if "candidate" not in st.session_state:
-    st.session_state.candidate = {
-        "name": "Zakir Hussain",
-        "id": "zakir_hussain_cv",
-        "document": "Zakir Hussain CV.pdf",
-    }
+
+if "indexing_error" not in st.session_state:
+    st.session_state.indexing_error = None
+
+
+if "last_index_result" not in st.session_state:
+    st.session_state.last_index_result = None
+
+
+if "selected_candidate_id" not in st.session_state:
+    st.session_state.selected_candidate_id = None
+
+
+# ============================================================
+# HELPER
+# CREATE CANDIDATE ID
+# ============================================================
+
+def make_candidate_id(filename: str) -> str:
+
+    stem = Path(filename).stem.lower()
+
+    stem = re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        stem
+    )
+
+    stem = stem.strip("_")
+
+    return stem or "uploaded_cv"
+
+
+# ============================================================
+# HELPER
+# EXTRACT CANDIDATE NAME
+# ============================================================
+
+def extract_candidate_name(
+    pdf_bytes: bytes,
+    filename: str
+) -> str:
+
+    fallback = Path(filename).stem
+
+    fallback = re.sub(
+        r"(?i)\b(cv|resume|curriculum[ _-]*vitae)\b",
+        "",
+        fallback
+    )
+
+    fallback = re.sub(
+        r"[_-]+",
+        " ",
+        fallback
+    ).strip()
+
+    try:
+
+        reader = PdfReader(
+            io.BytesIO(pdf_bytes)
+        )
+
+        if reader.pages:
+
+            text = (
+                reader.pages[0].extract_text()
+                or ""
+            )
+
+            lines = []
+
+            for line in text.splitlines():
+
+                cleaned = re.sub(
+                    r"\s+",
+                    " ",
+                    line
+                ).strip()
+
+                if cleaned:
+                    lines.append(cleaned)
+
+            ignored = {
+                "curriculum vitae",
+                "resume",
+                "cv",
+                "professional summary",
+                "profile",
+                "education",
+                "experience",
+                "skills",
+                "projects",
+                "contact",
+                "technical skills",
+                "professional skills",
+            }
+
+            for line in lines[:25]:
+
+                low = line.lower().strip(" :-")
+
+                if low in ignored:
+                    continue
+
+                if len(line) < 3:
+                    continue
+
+                if len(line) > 80:
+                    continue
+
+                if "@" in line:
+                    continue
+
+                if "http" in low:
+                    continue
+
+                if re.search(
+                    r"\d{3,}",
+                    line
+                ):
+                    continue
+
+                words = re.findall(
+                    r"[A-Za-z][A-Za-z'’-]*",
+                    line
+                )
+
+                if 2 <= len(words) <= 5:
+
+                    return line
+
+    except Exception:
+        pass
+
+    return fallback or "Uploaded Candidate"
 
 
 # ============================================================
 # GLOBAL CSS
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <style>
 
 /* =========================================================
@@ -61,7 +248,6 @@ st.html("""
    ========================================================= */
 
 .stApp {
-
     background:
         radial-gradient(
             circle at 10% 10%,
@@ -89,65 +275,41 @@ st.html("""
 }
 
 
-/* =========================================================
-   REMOVE DEFAULT TOP SPACE
-   ========================================================= */
-
 .block-container {
-
     max-width: 1450px !important;
-
-    /* Extra room after hiding Streamlit's fixed header */
-    padding-top: 2.25rem !important;
-
+    padding-top: 2rem !important;
     padding-bottom: 5rem !important;
 }
 
 
-/* =========================================================
-   HEADER
-   ========================================================= */
-
-/* =========================================================
-   STREAMLIT TOP CHROME FIX
-   Prevent Streamlit's fixed header from covering our custom
-   AI CV Analyzer header.
-   ========================================================= */
-
 header[data-testid="stHeader"] {
     display: none !important;
-    height: 0 !important;
-    min-height: 0 !important;
 }
+
 
 [data-testid="stToolbar"] {
     display: none !important;
 }
 
+
 [data-testid="stDecoration"] {
     display: none !important;
 }
 
-[data-testid="stStatusWidget"] {
-    display: none !important;
-}
+
+/* =========================================================
+   TOP BAR
+   ========================================================= */
 
 .topbar {
-    position: relative;
-    z-index: 20;
     display: flex;
-
     align-items: center;
-
     justify-content: space-between;
 
     padding: 16px 20px;
-
-    margin-top: 0 !important;
     margin-bottom: 22px;
 
     min-height: 80px;
-    box-sizing: border-box;
 
     border-radius: 18px;
 
@@ -161,7 +323,8 @@ header[data-testid="stHeader"] {
     border:
         1px solid rgba(255,255,255,.10);
 
-    backdrop-filter: blur(18px);
+    backdrop-filter:
+        blur(18px);
 
     box-shadow:
         0 20px 50px rgba(0,0,0,.25);
@@ -169,25 +332,18 @@ header[data-testid="stHeader"] {
 
 
 .brand {
-
     display: flex;
-
     align-items: center;
-
     gap: 13px;
 }
 
 
 .brand-icon {
-
     width: 48px;
-
     height: 48px;
 
     display: flex;
-
     align-items: center;
-
     justify-content: center;
 
     border-radius: 14px;
@@ -208,31 +364,21 @@ header[data-testid="stHeader"] {
 
 
 .brand-title {
-
     font-size: 20px;
-
     font-weight: 900;
-
-    letter-spacing: -.5px;
 }
 
 
 .brand-subtitle {
-
     margin-top: 2px;
-
     color: #94a3b8;
-
     font-size: 11px;
 }
 
 
 .system-status {
-
     display: flex;
-
     align-items: center;
-
     gap: 8px;
 
     padding: 8px 13px;
@@ -248,15 +394,12 @@ header[data-testid="stHeader"] {
     color: #86efac;
 
     font-size: 11px;
-
     font-weight: 800;
 }
 
 
 .status-dot {
-
     width: 8px;
-
     height: 8px;
 
     border-radius: 50%;
@@ -273,10 +416,7 @@ header[data-testid="stHeader"] {
    ========================================================= */
 
 .hero {
-
     position: relative;
-    z-index: 1;
-
     overflow: hidden;
 
     min-height: 330px;
@@ -298,78 +438,20 @@ header[data-testid="stHeader"] {
 
     box-shadow:
         inset 0 1px 1px rgba(255,255,255,.20),
-        inset 0 -30px 80px rgba(0,0,0,.12),
         0 30px 80px rgba(0,0,0,.38);
-
-}
-
-
-.hero::before {
-
-    content: "";
-
-    position: absolute;
-
-    width: 430px;
-
-    height: 430px;
-
-    right: -150px;
-
-    top: -210px;
-
-    border-radius: 50%;
-
-    background:
-        rgba(255,255,255,.08);
-
-    border:
-        1px solid rgba(255,255,255,.08);
-
-    box-shadow:
-        inset 0 0 80px rgba(255,255,255,.05);
-}
-
-
-.hero::after {
-
-    content: "";
-
-    position: absolute;
-
-    width: 170px;
-
-    height: 170px;
-
-    right: 160px;
-
-    bottom: -100px;
-
-    border-radius: 50%;
-
-    background:
-        rgba(255,255,255,.05);
-
-    filter: blur(5px);
 }
 
 
 .hero-content {
-
     position: relative;
-
     z-index: 2;
-
     max-width: 850px;
 }
 
 
 .hero-badge {
-
     display: inline-flex;
-
     align-items: center;
-
     gap: 7px;
 
     padding: 8px 13px;
@@ -385,23 +467,18 @@ header[data-testid="stHeader"] {
     color: #dbeafe;
 
     font-size: 10px;
-
     font-weight: 900;
-
     letter-spacing: 1.2px;
 }
 
 
 .hero-title {
-
     margin: 20px 0 10px;
 
     font-size: 55px;
-
     line-height: 1;
 
     font-weight: 950;
-
     letter-spacing: -2.5px;
 
     color: white;
@@ -409,28 +486,22 @@ header[data-testid="stHeader"] {
 
 
 .hero-title span {
-
     color: #bfdbfe;
-
 }
 
 
 .hero-text {
-
     max-width: 780px;
 
     color: #dbeafe;
 
     font-size: 16px;
-
     line-height: 1.65;
 }
 
 
 .hero-pills {
-
     display: flex;
-
     flex-wrap: wrap;
 
     gap: 8px;
@@ -440,7 +511,6 @@ header[data-testid="stHeader"] {
 
 
 .hero-pill {
-
     padding: 8px 12px;
 
     border-radius: 50px;
@@ -454,33 +524,27 @@ header[data-testid="stHeader"] {
     color: white;
 
     font-size: 11px;
-
     font-weight: 700;
 }
 
 
 /* =========================================================
-   SECTION HEADINGS
+   SECTIONS
    ========================================================= */
 
 .section {
-
     margin-top: 34px;
 }
 
 
 .section-title {
-
     font-size: 26px;
-
     font-weight: 900;
-
     letter-spacing: -.6px;
 }
 
 
 .section-subtitle {
-
     margin-top: 5px;
 
     color: #94a3b8;
@@ -490,13 +554,11 @@ header[data-testid="stHeader"] {
 
 
 /* =========================================================
-   UPLOADER
+   UPLOAD
    ========================================================= */
 
 .upload-card {
-
     padding: 25px;
-
     margin-top: 18px;
 
     border-radius: 22px;
@@ -513,15 +575,11 @@ header[data-testid="stHeader"] {
 
     box-shadow:
         0 18px 45px rgba(0,0,0,.25);
-
-    backdrop-filter: blur(15px);
 }
 
 
 .upload-heading {
-
     font-size: 18px;
-
     font-weight: 850;
 
     margin-bottom: 5px;
@@ -529,7 +587,6 @@ header[data-testid="stHeader"] {
 
 
 .upload-text {
-
     color: #94a3b8;
 
     font-size: 12px;
@@ -539,7 +596,6 @@ header[data-testid="stHeader"] {
 
 
 [data-testid="stFileUploader"] {
-
     background:
         rgba(255,255,255,.025);
 
@@ -553,7 +609,6 @@ header[data-testid="stHeader"] {
 
 
 [data-testid="stFileUploaderDropzone"] {
-
     background:
         rgba(15,23,42,.35);
 
@@ -562,15 +617,10 @@ header[data-testid="stHeader"] {
 
 
 /* =========================================================
-   CANDIDATE CARD
+   CANDIDATE
    ========================================================= */
 
 .candidate-card {
-
-    position: relative;
-
-    overflow: hidden;
-
     padding: 28px;
 
     border-radius: 24px;
@@ -586,44 +636,16 @@ header[data-testid="stHeader"] {
         1px solid rgba(255,255,255,.10);
 
     box-shadow:
-        inset 0 1px 1px rgba(255,255,255,.08),
         0 25px 60px rgba(0,0,0,.28);
-
-    backdrop-filter: blur(18px);
-}
-
-
-.candidate-card::after {
-
-    content: "";
-
-    position: absolute;
-
-    width: 190px;
-
-    height: 190px;
-
-    right: -80px;
-
-    top: -90px;
-
-    border-radius: 50%;
-
-    background:
-        rgba(59,130,246,.10);
 }
 
 
 .avatar {
-
     width: 66px;
-
     height: 66px;
 
     display: flex;
-
     align-items: center;
-
     justify-content: center;
 
     border-radius: 20px;
@@ -638,47 +660,41 @@ header[data-testid="stHeader"] {
         );
 
     box-shadow:
-        inset 0 1px 1px rgba(255,255,255,.35),
         0 12px 30px rgba(37,99,235,.30);
 }
 
 
 .candidate-name {
-
     margin-top: 17px;
 
     font-size: 25px;
-
     font-weight: 900;
 }
 
 
 .candidate-role {
-
     margin-top: 3px;
 
     color: #93c5fd;
 
     font-size: 13px;
-
     font-weight: 700;
 }
 
 
 .candidate-id {
-
     margin-top: 10px;
 
     color: #64748b;
 
     font-size: 11px;
-
     font-family: monospace;
+
+    line-height: 1.8;
 }
 
 
 .indexed {
-
     display: inline-block;
 
     margin-top: 17px;
@@ -696,17 +712,15 @@ header[data-testid="stHeader"] {
         1px solid rgba(34,197,94,.18);
 
     font-size: 10px;
-
     font-weight: 800;
 }
 
 
 /* =========================================================
-   STAT CARDS
+   INFORMATION CARDS
    ========================================================= */
 
 .stat {
-
     min-height: 145px;
 
     padding: 22px;
@@ -724,66 +738,51 @@ header[data-testid="stHeader"] {
         1px solid rgba(255,255,255,.085);
 
     box-shadow:
-        inset 0 1px 1px rgba(255,255,255,.07),
         0 18px 40px rgba(0,0,0,.22);
-
-    backdrop-filter: blur(15px);
 
     transition: .2s ease;
 }
 
 
 .stat:hover {
-
-    transform:
-        translateY(-4px);
+    transform: translateY(-4px);
 
     border-color:
         rgba(96,165,250,.35);
-
-    box-shadow:
-        0 25px 55px rgba(0,0,0,.30);
 }
 
 
 .stat-icon {
-
     font-size: 28px;
 }
 
 
 .stat-title {
-
     margin-top: 13px;
 
     color: white;
 
     font-size: 16px;
-
     font-weight: 850;
 }
 
 
 .stat-text {
-
     margin-top: 5px;
 
     color: #94a3b8;
 
     font-size: 11px;
-
     line-height: 1.5;
 }
 
 
 /* =========================================================
-   QUICK ACTIONS
+   BUTTONS
    ========================================================= */
 
 .stButton > button {
-
     min-height: 56px;
-
     width: 100%;
 
     border-radius: 15px;
@@ -801,11 +800,9 @@ header[data-testid="stHeader"] {
     color: white;
 
     font-size: 13px;
-
     font-weight: 800;
 
     box-shadow:
-        inset 0 1px 1px rgba(255,255,255,.15),
         0 12px 25px rgba(37,99,235,.18);
 
     transition: .2s ease;
@@ -813,9 +810,7 @@ header[data-testid="stHeader"] {
 
 
 .stButton > button:hover {
-
-    transform:
-        translateY(-3px);
+    transform: translateY(-3px);
 
     border-color:
         rgba(255,255,255,.28);
@@ -830,7 +825,6 @@ header[data-testid="stHeader"] {
    ========================================================= */
 
 .chat-panel {
-
     padding: 25px;
 
     border-radius: 24px;
@@ -844,14 +838,10 @@ header[data-testid="stHeader"] {
 
     border:
         1px solid rgba(255,255,255,.09);
-
-    box-shadow:
-        0 25px 60px rgba(0,0,0,.30);
 }
 
 
 [data-testid="stChatMessage"] {
-
     border:
         1px solid rgba(255,255,255,.07);
 
@@ -859,27 +849,14 @@ header[data-testid="stHeader"] {
 
     background:
         rgba(255,255,255,.025);
-
-    overflow-wrap: anywhere;
-}
-
-[data-testid="stChatMessage"] p {
-    line-height: 1.7;
-}
-
-[data-testid="stChatMessage"] pre,
-[data-testid="stChatMessage"] code {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 
 
 /* =========================================================
-   SOURCE
+   SOURCE CARD
    ========================================================= */
 
 .source-card {
-
     margin-top: 8px;
 
     padding: 13px 15px;
@@ -895,17 +872,14 @@ header[data-testid="stHeader"] {
 
 
 .source-name {
-
     color: #bfdbfe;
 
     font-size: 12px;
-
     font-weight: 800;
 }
 
 
 .source-page {
-
     margin-top: 3px;
 
     color: #64748b;
@@ -919,7 +893,6 @@ header[data-testid="stHeader"] {
    ========================================================= */
 
 .footer {
-
     margin-top: 45px;
 
     padding-top: 22px;
@@ -960,11 +933,12 @@ header[data-testid="stHeader"] {
 }
 
 </style>
-""")
+"""
+)
 
 
 # ============================================================
-# LOAD RAG
+# LOAD RAG SYSTEM
 # ============================================================
 
 @st.cache_resource
@@ -974,29 +948,426 @@ def load_rag():
 
         from app.main_rag import RAGSystem
 
-        return RAGSystem(), None
+        rag = RAGSystem()
+
+        return rag, None
 
     except Exception as e:
 
         return None, e
 
 
+# ============================================================
+# GET CANDIDATES SAFELY
+# ============================================================
+
+def _candidate_id_from_name(name: str) -> str:
+    """Create a stable candidate ID from a candidate name."""
+    value = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")
+    return value or "candidate"
+
+
+def _candidate_name_from_id(candidate_id: str) -> str:
+    """Convert an ID such as zakir_hussain_cv into a readable name."""
+    value = re.sub(r"(?i)_cv$", "", str(candidate_id))
+    value = value.replace("_", " ").replace("-", " ").strip()
+    return value.title() if value else "Unknown Candidate"
+
+
+def _normalize_candidates(raw_candidates):
+    """
+    Normalize every candidate format into one consistent dictionary:
+
+        {
+            "candidate_id": "Candidate Name"
+        }
+
+    Supported backend formats include:
+      - {"id": "name"}
+      - [{"candidate_id": "...", "candidate_name": "..."}]
+      - [{"id": "...", "name": "..."}]
+      - ["zakir_hussain_cv"]
+      - ["Zakir Hussain"]
+      - [("zakir_hussain_cv", "Zakir Hussain")]
+    """
+
+    normalized = {}
+
+    if raw_candidates is None:
+        return normalized
+
+    # --------------------------------------------------------------
+    # Dictionary returned by RAG
+    # --------------------------------------------------------------
+    if isinstance(raw_candidates, dict):
+
+        for key, value in raw_candidates.items():
+
+            # Nested candidate record
+            if isinstance(value, dict):
+
+                candidate_id = (
+                    value.get("candidate_id")
+                    or value.get("id")
+                    or value.get("candidateId")
+                    or key
+                )
+
+                candidate_name = (
+                    value.get("candidate_name")
+                    or value.get("name")
+                    or value.get("candidate")
+                    or value.get("full_name")
+                    or value.get("fullname")
+                )
+
+                if not candidate_name:
+                    candidate_name = _candidate_name_from_id(candidate_id)
+
+            else:
+                candidate_id = key
+                candidate_name = value
+
+            if candidate_id is None:
+                continue
+
+            candidate_id = str(candidate_id).strip()
+
+            if not candidate_id:
+                continue
+
+            candidate_name = str(candidate_name).strip()
+
+            if not candidate_name:
+                candidate_name = _candidate_name_from_id(candidate_id)
+
+            normalized[candidate_id] = candidate_name
+
+        return normalized
+
+    # --------------------------------------------------------------
+    # List / tuple / set returned by RAG
+    # --------------------------------------------------------------
+    if isinstance(raw_candidates, (list, tuple, set)):
+
+        for item in raw_candidates:
+
+            # Candidate record as dictionary
+            if isinstance(item, dict):
+
+                candidate_id = (
+                    item.get("candidate_id")
+                    or item.get("id")
+                    or item.get("candidateId")
+                    or item.get("document_id")
+                )
+
+                candidate_name = (
+                    item.get("candidate_name")
+                    or item.get("name")
+                    or item.get("candidate")
+                    or item.get("full_name")
+                    or item.get("fullname")
+                    or item.get("document_name")
+                )
+
+                if not candidate_id and candidate_name:
+                    candidate_id = _candidate_id_from_name(
+                        candidate_name
+                    )
+
+                if not candidate_name and candidate_id:
+                    candidate_name = _candidate_name_from_id(
+                        candidate_id
+                    )
+
+                if candidate_id and candidate_name:
+                    normalized[str(candidate_id).strip()] = (
+                        str(candidate_name).strip()
+                    )
+
+                continue
+
+            # Candidate record as tuple/list:
+            # ("zakir_hussain_cv", "Zakir Hussain")
+            if isinstance(item, (list, tuple)):
+
+                if len(item) >= 2:
+
+                    first = str(item[0]).strip()
+                    second = str(item[1]).strip()
+
+                    # Prefer the ID-looking value as the ID.
+                    if (
+                        "_cv" in first.lower()
+                        or re.search(r"^[a-z0-9_]+$", first.lower())
+                    ):
+                        candidate_id = first
+                        candidate_name = second
+                    else:
+                        candidate_name = first
+                        candidate_id = second
+
+                    if candidate_id and candidate_name:
+                        normalized[candidate_id] = candidate_name
+
+                elif len(item) == 1:
+
+                    item = item[0]
+
+                else:
+                    continue
+
+                if isinstance(item, (list, tuple)):
+                    continue
+
+            # Simple string candidate
+            if isinstance(item, str):
+
+                value = item.strip()
+
+                if not value:
+                    continue
+
+                if (
+                    value.lower().endswith("_cv")
+                    or (
+                        "_" in value
+                        and re.fullmatch(
+                            r"[a-zA-Z0-9_-]+",
+                            value
+                        )
+                    )
+                ):
+                    candidate_id = value
+                    candidate_name = _candidate_name_from_id(value)
+                else:
+                    candidate_name = value
+                    candidate_id = _candidate_id_from_name(value)
+
+                normalized[candidate_id] = candidate_name
+                continue
+
+            # Simple scalar candidate
+            if item is not None:
+
+                value = str(item).strip()
+
+                if value:
+                    candidate_id = _candidate_id_from_name(value)
+                    normalized[candidate_id] = value
+
+        return normalized
+
+    # --------------------------------------------------------------
+    # Single candidate object
+    # --------------------------------------------------------------
+    if hasattr(raw_candidates, "__dict__"):
+
+        data = vars(raw_candidates)
+
+        candidate_id = (
+            data.get("candidate_id")
+            or data.get("id")
+        )
+
+        candidate_name = (
+            data.get("candidate_name")
+            or data.get("name")
+        )
+
+        if candidate_id or candidate_name:
+
+            if not candidate_id:
+                candidate_id = _candidate_id_from_name(
+                    candidate_name
+                )
+
+            if not candidate_name:
+                candidate_name = _candidate_name_from_id(
+                    candidate_id
+                )
+
+            normalized[str(candidate_id)] = str(candidate_name)
+
+    return normalized
+
+
+def get_available_candidates():
+
+    rag = st.session_state.rag
+
+    if rag is None:
+        return {}
+
+    try:
+
+        # Preferred backend API
+        if hasattr(rag, "get_candidates"):
+
+            raw_candidates = rag.get_candidates()
+
+            candidates = _normalize_candidates(
+                raw_candidates
+            )
+
+            if candidates:
+                return candidates
+
+        # ----------------------------------------------------------
+        # Fallback: use the currently known candidate after upload.
+        # This keeps the UI usable even if a backend candidate-list
+        # method is unavailable.
+        # ----------------------------------------------------------
+        current = st.session_state.get(
+            "candidate",
+            {}
+        )
+
+        if isinstance(current, dict):
+
+            candidate_id = current.get("id")
+            candidate_name = current.get("name")
+
+            if (
+                candidate_id
+                and candidate_id != "no_candidate"
+                and candidate_name
+            ):
+                return {
+                    str(candidate_id): str(candidate_name)
+                }
+
+    except Exception as e:
+
+        print(
+            f"Candidate retrieval warning: {type(e).__name__}: {e}"
+        )
+
+        # Last-resort fallback to the currently selected candidate.
+        current = st.session_state.get(
+            "candidate",
+            {}
+        )
+
+        if isinstance(current, dict):
+
+            candidate_id = current.get("id")
+            candidate_name = current.get("name")
+
+            if (
+                candidate_id
+                and candidate_id != "no_candidate"
+                and candidate_name
+            ):
+                return {
+                    str(candidate_id): str(candidate_name)
+                }
+
+    return {}
+
+
+# ============================================================
+# SYNCHRONIZE CANDIDATE
+# ============================================================
+
+def sync_existing_candidate():
+
+    candidates = get_available_candidates()
+
+    if not candidates:
+        return
+
+    current_id = (
+        st.session_state
+        .candidate
+        .get(
+            "id",
+            "no_candidate"
+        )
+    )
+
+    # Existing valid candidate
+    if (
+        current_id != "no_candidate"
+        and current_id in candidates
+    ):
+
+        st.session_state.selected_candidate_id = (
+            current_id
+        )
+
+        st.session_state.candidate = {
+            "name": str(candidates[current_id]),
+            "id": str(current_id),
+            "document": "Indexed CV",
+        }
+
+        return
+
+    # Previously selected candidate
+    selected_id = (
+        st.session_state.selected_candidate_id
+    )
+
+    if (
+        selected_id
+        and selected_id in candidates
+    ):
+
+        st.session_state.candidate = {
+            "name": str(
+                candidates[selected_id]
+            ),
+            "id": str(selected_id),
+            "document": "Indexed CV",
+        }
+
+        return
+
+    # Otherwise use first candidate
+    first_id = next(
+        iter(candidates)
+    )
+
+    st.session_state.selected_candidate_id = (
+        first_id
+    )
+
+    st.session_state.candidate = {
+        "name": str(
+            candidates[first_id]
+        ),
+        "id": str(first_id),
+        "document": "Indexed CV",
+    }
+
+
+# ============================================================
+# INITIALIZE RAG
+# ============================================================
+
 if st.session_state.rag is None:
 
-    with st.spinner("Initializing AI system..."):
+    with st.spinner(
+        "Initializing AI system..."
+    ):
 
         rag, error = load_rag()
 
         st.session_state.rag = rag
-
         st.session_state.rag_error = error
+
+        if rag is not None:
+            sync_existing_candidate()
 
 
 # ============================================================
 # TOP BAR
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="topbar">
 
     <div class="brand">
@@ -1028,14 +1399,16 @@ st.html("""
     </div>
 
 </div>
-""")
+"""
+)
 
 
 # ============================================================
 # HERO
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="hero">
 
     <div class="hero-content">
@@ -1052,36 +1425,48 @@ st.html("""
 
             Upload a candidate CV and ask natural-language
             questions. The system combines semantic search,
-            vector retrieval, reranking and a local LLM to
-            generate evidence-based answers.
+            vector retrieval, reranking and a local LLM
+            to generate evidence-based answers.
 
         </div>
 
         <div class="hero-pills">
 
-            <span class="hero-pill">🔒 Local AI</span>
+            <span class="hero-pill">
+                🔒 Local AI
+            </span>
 
-            <span class="hero-pill">⚡ Qdrant</span>
+            <span class="hero-pill">
+                ⚡ Qdrant
+            </span>
 
-            <span class="hero-pill">🧠 RAG</span>
+            <span class="hero-pill">
+                🧠 RAG
+            </span>
 
-            <span class="hero-pill">🎯 Reranking</span>
+            <span class="hero-pill">
+                🎯 Reranking
+            </span>
 
-            <span class="hero-pill">🤖 Ollama</span>
+            <span class="hero-pill">
+                🤖 Ollama
+            </span>
 
         </div>
 
     </div>
 
 </div>
-""")
+"""
+)
 
 
 # ============================================================
 # UPLOAD SECTION
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="section">
 
     <div class="section-title">
@@ -1106,8 +1491,13 @@ st.html("""
     </div>
 
 </div>
-""")
+"""
+)
 
+
+# ============================================================
+# FILE UPLOADER
+# ============================================================
 
 uploaded_file = st.file_uploader(
     "Upload CV",
@@ -1115,6 +1505,10 @@ uploaded_file = st.file_uploader(
     label_visibility="collapsed",
 )
 
+
+# ============================================================
+# PROCESS UPLOADED PDF
+# ============================================================
 
 if uploaded_file is not None:
 
@@ -1126,21 +1520,408 @@ if uploaded_file is not None:
 
     else:
 
-        st.session_state.uploaded_name = uploaded_file.name
+        pdf_bytes = uploaded_file.getvalue()
+
+        file_hash = hashlib.sha256(
+            pdf_bytes
+        ).hexdigest()
+
+        st.session_state.uploaded_name = (
+            uploaded_file.name
+        )
+
+        st.session_state.uploaded_hash = (
+            file_hash
+        )
+
+        # ----------------------------------------------------
+        # INDEX ONLY WHEN NEW FILE IS DETECTED
+        # ----------------------------------------------------
+
+        if (
+            st.session_state.indexed_hash
+            != file_hash
+        ):
+
+            candidate_name = (
+                extract_candidate_name(
+                    pdf_bytes,
+                    uploaded_file.name
+                )
+            )
+
+            candidate_id = (
+                make_candidate_id(
+                    uploaded_file.name
+                )
+            )
+
+            st.session_state.candidate = {
+                "name": candidate_name,
+                "id": candidate_id,
+                "document": uploaded_file.name,
+            }
+
+            st.session_state.selected_candidate_id = (
+                candidate_id
+            )
+
+            st.session_state.indexing_error = None
+
+            upload_dir = (
+                PROJECT_ROOT
+                / "data"
+                / "_streamlit_input"
+            )
+
+            upload_dir.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            upload_path = (
+                upload_dir
+                / uploaded_file.name
+            )
+
+            try:
+
+                upload_path.write_bytes(
+                    pdf_bytes
+                )
+
+                with st.spinner(
+                    "Indexing CV → creating embeddings → storing in Qdrant..."
+                ):
+
+                    result = index_single_document(
+                        str(upload_path)
+                    )
+
+                # ------------------------------------------------
+                # PROCESS INDEXING RESULT
+                # ------------------------------------------------
+
+                if isinstance(result, dict):
+
+                    chunks = result.get(
+                        "chunks",
+                        result.get(
+                            "vectors",
+                            0
+                        )
+                    )
+
+                    returned_candidate_id = (
+                        result.get(
+                            "candidate_id"
+                        )
+                    )
+
+                    returned_candidate_name = (
+                        result.get(
+                            "candidate_name"
+                        )
+                    )
+
+                    if returned_candidate_id:
+
+                        st.session_state.candidate[
+                            "id"
+                        ] = str(
+                            returned_candidate_id
+                        )
+
+                        st.session_state.selected_candidate_id = (
+                            str(returned_candidate_id)
+                        )
+
+                    if returned_candidate_name:
+
+                        st.session_state.candidate[
+                            "name"
+                        ] = str(
+                            returned_candidate_name
+                        )
+
+                else:
+
+                    chunks = 0
+
+                # ------------------------------------------------
+                # SUCCESS
+                # ------------------------------------------------
+
+                st.session_state.indexed_hash = (
+                    file_hash
+                )
+
+                st.session_state.indexing_error = None
+
+                st.session_state.messages = []
+
+                st.session_state.last_index_result = (
+                    result
+                )
+
+                if chunks:
+
+                    st.success(
+                        f"✓ {uploaded_file.name} "
+                        f"indexed successfully. "
+                        f"{chunks} chunks/vectors added "
+                        f"to Qdrant."
+                    )
+
+                else:
+
+                    st.success(
+                        f"✓ {uploaded_file.name} "
+                        "indexed successfully."
+                    )
+
+                # Refresh candidate list after indexing
+                sync_existing_candidate()
+
+            except Exception as e:
+
+                st.session_state.indexing_error = (
+                    str(e)
+                )
+
+                st.error(
+                    "❌ Could not index this CV.\n\n"
+                    f"Details: {e}"
+                )
+
+            finally:
+
+                try:
+
+                    if upload_path.exists():
+                        upload_path.unlink()
+
+                except Exception:
+                    pass
+
+        elif st.session_state.indexing_error:
+
+            st.error(
+                "❌ The uploaded CV could not be indexed.\n\n"
+                f"Details: "
+                f"{st.session_state.indexing_error}"
+            )
+
+        else:
+
+            st.success(
+                f"✓ {uploaded_file.name} "
+                "is ready for analysis."
+            )
+
+
+# ============================================================
+# AVAILABLE CANDIDATES
+# ============================================================
+
+available_candidates = (
+    get_available_candidates()
+)
+
+# Keep the currently selected candidate synchronized with Qdrant/RAG.
+if available_candidates:
+    sync_existing_candidate()
+
+
+# ============================================================
+# SIDEBAR
+# ============================================================
+
+with st.sidebar:
+
+    st.markdown(
+        "## ⚙️ System"
+    )
+
+    if st.session_state.rag is not None:
 
         st.success(
-            f"✓ {uploaded_file.name} uploaded successfully."
+            "● Qdrant Connected"
         )
+
+        st.success(
+            "● Ollama Connected"
+        )
+
+        st.success(
+            "● Reranker Loaded"
+        )
+
+    else:
+
+        st.error(
+            "● RAG System Offline"
+        )
+
+        if st.session_state.rag_error:
+
+            st.caption(
+                str(
+                    st.session_state.rag_error
+                )
+            )
+
+    st.info(
+        "🤖 Llama 3.2 · 3B"
+    )
+
+    st.info(
+        "🔢 384-dimensional embeddings"
+    )
+
+    st.markdown("---")
+
+
+    # ========================================================
+    # CANDIDATE SELECTOR
+    # ========================================================
+
+    st.markdown(
+        "### 👤 Candidate"
+    )
+
+    if available_candidates:
+
+        candidate_ids = list(
+            available_candidates.keys()
+        )
+
+        current_id = (
+            st.session_state
+            .candidate
+            .get(
+                "id",
+                "no_candidate"
+            )
+        )
+
+        if current_id not in candidate_ids:
+            current_id = candidate_ids[0]
+
+        selected_id = st.selectbox(
+            "Select candidate",
+            candidate_ids,
+            index=candidate_ids.index(
+                current_id
+            ),
+            format_func=lambda cid: str(
+                available_candidates.get(
+                    cid,
+                    cid
+                )
+            ),
+            key="candidate_selector",
+        )
+
+        if selected_id != (
+            st.session_state
+            .candidate
+            .get(
+                "id",
+                "no_candidate"
+            )
+        ):
+
+            st.session_state.candidate = {
+                "name": str(
+                    available_candidates.get(
+                        selected_id,
+                        _candidate_name_from_id(
+                            selected_id
+                        )
+                    )
+                ),
+                "id": str(selected_id),
+                "document": "Indexed CV",
+            }
+
+            st.session_state.selected_candidate_id = (
+                str(selected_id)
+            )
+
+            st.session_state.messages = []
+
+            st.rerun()
+
+    else:
+
+        st.caption(
+            "No indexed candidates."
+        )
+
+    st.markdown("---")
+
+
+    # ========================================================
+    # VECTOR COUNT
+    # ========================================================
+
+    if st.session_state.rag is not None:
+
+        try:
+
+            rag = st.session_state.rag
+
+            if hasattr(
+                rag,
+                "vector_store"
+            ):
+
+                count = (
+                    rag
+                    .vector_store
+                    .count_vectors()
+                )
+
+                st.metric(
+                    "Indexed Vectors",
+                    count
+                )
+
+        except Exception:
+            pass
+
+
+    st.markdown("---")
+
+
+    # ========================================================
+    # CLEAR CHAT
+    # ========================================================
+
+    if st.button(
+        "🗑️ Clear Chat",
+        use_container_width=True
+    ):
+
+        st.session_state.messages = []
+
+        st.rerun()
+
+
+# ============================================================
+# CURRENT CANDIDATE
+# ============================================================
+
+candidate = st.session_state.candidate
 
 
 # ============================================================
 # CANDIDATE SECTION
 # ============================================================
 
-candidate = st.session_state.candidate
-
-
-st.html("""
+st.html(
+    """
 <div class="section">
 
     <div class="section-title">
@@ -1148,14 +1929,54 @@ st.html("""
     </div>
 
     <div class="section-subtitle">
-        Candidate currently indexed in the RAG knowledge base.
+        Candidate currently indexed in the
+        RAG knowledge base.
     </div>
 
 </div>
-""")
+"""
+)
 
 
-st.html(f"""
+safe_candidate_name = html.escape(
+    str(
+        candidate.get(
+            "name",
+            "Unknown"
+        )
+    )
+)
+
+
+safe_candidate_id = html.escape(
+    str(
+        candidate.get(
+            "id",
+            "Unknown"
+        )
+    )
+)
+
+
+safe_document = html.escape(
+    str(
+        candidate.get(
+            "document",
+            "Unknown"
+        )
+    )
+)
+
+
+role = (
+    "Indexed candidate"
+    if candidate.get("id") != "no_candidate"
+    else "No CV selected"
+)
+
+
+st.html(
+    f"""
 <div class="candidate-card">
 
     <div class="avatar">
@@ -1163,17 +1984,23 @@ st.html(f"""
     </div>
 
     <div class="candidate-name">
-        {candidate["name"]}
+        {safe_candidate_name}
     </div>
 
     <div class="candidate-role">
-        Artificial Intelligence Graduate
+        {role}
     </div>
 
     <div class="candidate-id">
-        Candidate ID: {candidate["id"]}
+
+        Candidate ID:
+        {safe_candidate_id}
+
         <br>
-        Document: {candidate["document"]}
+
+        Document:
+        {safe_document}
+
     </div>
 
     <div class="indexed">
@@ -1181,14 +2008,16 @@ st.html(f"""
     </div>
 
 </div>
-""")
+"""
+)
 
 
 # ============================================================
 # INFORMATION CARDS
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="section">
 
     <div class="section-title">
@@ -1196,11 +2025,13 @@ st.html("""
     </div>
 
     <div class="section-subtitle">
-        Explore the major areas available through the CV.
+        Explore the major areas available
+        through the CV.
     </div>
 
 </div>
-""")
+"""
+)
 
 
 c1, c2, c3, c4 = st.columns(4)
@@ -1208,97 +2039,106 @@ c1, c2, c3, c4 = st.columns(4)
 
 with c1:
 
-    st.html("""
-    <div class="stat">
+    st.html(
+        """
+<div class="stat">
 
-        <div class="stat-icon">
-            🎓
-        </div>
-
-        <div class="stat-title">
-            Education
-        </div>
-
-        <div class="stat-text">
-            Academic qualifications,
-            degrees and institutions.
-        </div>
-
+    <div class="stat-icon">
+        🎓
     </div>
-    """)
+
+    <div class="stat-title">
+        Education
+    </div>
+
+    <div class="stat-text">
+        Academic qualifications,
+        degrees and institutions.
+    </div>
+
+</div>
+"""
+    )
 
 
 with c2:
 
-    st.html("""
-    <div class="stat">
+    st.html(
+        """
+<div class="stat">
 
-        <div class="stat-icon">
-            💼
-        </div>
-
-        <div class="stat-title">
-            Experience
-        </div>
-
-        <div class="stat-text">
-            Professional experience,
-            internships and responsibilities.
-        </div>
-
+    <div class="stat-icon">
+        💼
     </div>
-    """)
+
+    <div class="stat-title">
+        Experience
+    </div>
+
+    <div class="stat-text">
+        Professional experience,
+        internships and responsibilities.
+    </div>
+
+</div>
+"""
+    )
 
 
 with c3:
 
-    st.html("""
-    <div class="stat">
+    st.html(
+        """
+<div class="stat">
 
-        <div class="stat-icon">
-            🧠
-        </div>
-
-        <div class="stat-title">
-            Skills
-        </div>
-
-        <div class="stat-text">
-            Technical and professional
-            skills extracted from the CV.
-        </div>
-
+    <div class="stat-icon">
+        🧠
     </div>
-    """)
+
+    <div class="stat-title">
+        Skills
+    </div>
+
+    <div class="stat-text">
+        Technical and professional
+        skills extracted from the CV.
+    </div>
+
+</div>
+"""
+    )
 
 
 with c4:
 
-    st.html("""
-    <div class="stat">
+    st.html(
+        """
+<div class="stat">
 
-        <div class="stat-icon">
-            🚀
-        </div>
-
-        <div class="stat-title">
-            Projects
-        </div>
-
-        <div class="stat-text">
-            Projects, technologies,
-            tools and achievements.
-        </div>
-
+    <div class="stat-icon">
+        🚀
     </div>
-    """)
+
+    <div class="stat-title">
+        Projects
+    </div>
+
+    <div class="stat-text">
+        Projects, technologies,
+        tools and achievements.
+    </div>
+
+</div>
+"""
+    )
 
 
 # ============================================================
-# QUICK ACTIONS
+# QUICK ANALYSIS
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="section">
 
     <div class="section-title">
@@ -1306,14 +2146,21 @@ st.html("""
     </div>
 
     <div class="section-subtitle">
-        Ask the most common candidate-analysis questions instantly.
+        Ask the most common candidate-analysis
+        questions instantly.
     </div>
 
 </div>
-""")
+"""
+)
 
 
 quick_question = None
+
+
+buttons_disabled = (
+    candidate.get("id") == "no_candidate"
+)
 
 
 q1, q2, q3 = st.columns(3)
@@ -1324,21 +2171,25 @@ with q1:
     if st.button(
         "🧠 Analyze Technical Skills",
         use_container_width=True,
+        disabled=buttons_disabled,
     ):
 
         quick_question = (
-            "What are his technical and professional skills?"
+            "What are the candidate's "
+            "technical and professional skills?"
         )
 
 
     if st.button(
         "🎓 Analyze Education",
         use_container_width=True,
+        disabled=buttons_disabled,
     ):
 
         quick_question = (
-            "What is his highest qualification "
-            "and educational background?"
+            "What is the candidate's "
+            "highest qualification and "
+            "educational background?"
         )
 
 
@@ -1347,21 +2198,25 @@ with q2:
     if st.button(
         "💼 Analyze Experience",
         use_container_width=True,
+        disabled=buttons_disabled,
     ):
 
         quick_question = (
-            "What professional experience does he have?"
+            "What professional experience "
+            "does the candidate have?"
         )
 
 
     if st.button(
         "🚀 Analyze Projects",
         use_container_width=True,
+        disabled=buttons_disabled,
     ):
 
         quick_question = (
-            "What projects has he worked on "
-            "and what did he accomplish?"
+            "What projects has the candidate "
+            "worked on and what did the "
+            "candidate accomplish?"
         )
 
 
@@ -1370,26 +2225,125 @@ with q3:
     if st.button(
         "🛠️ Analyze Technologies",
         use_container_width=True,
+        disabled=buttons_disabled,
     ):
 
         quick_question = (
-            "What tools and technologies were used "
-            "in his projects?"
+            "What tools and technologies "
+            "were used in the candidate's "
+            "projects?"
         )
 
 
     if st.button(
         "📋 Generate CV Summary",
         use_container_width=True,
+        disabled=buttons_disabled,
     ):
 
         quick_question = (
-            "Give me a professional summary of his CV."
+            "Give me a professional summary "
+            "of the candidate's CV."
         )
 
 
 # ============================================================
-# RAG QUERY FUNCTION
+# NORMALIZE RAG RESULT
+# ============================================================
+
+def normalize_rag_result(result):
+
+    # --------------------------------------------------------
+    # Dictionary
+    # --------------------------------------------------------
+
+    if isinstance(result, dict):
+
+        answer = (
+            result.get("answer")
+            or result.get("response")
+            or result.get("text")
+            or result.get("content")
+            or "No answer generated."
+        )
+
+        sources = (
+            result.get("sources")
+            or result.get("source_documents")
+            or result.get("documents")
+            or result.get("retrieved_documents")
+            or []
+        )
+
+        return (
+            str(answer).strip(),
+            sources
+        )
+
+
+    # --------------------------------------------------------
+    # Tuple / list
+    # --------------------------------------------------------
+
+    if isinstance(
+        result,
+        (tuple, list)
+    ):
+
+        if len(result) >= 2:
+
+            answer = result[0]
+
+            sources = result[1]
+
+            if answer is None:
+                answer = "No answer generated."
+
+            if sources is None:
+                sources = []
+
+            return (
+                str(answer).strip(),
+                sources
+            )
+
+
+        if len(result) == 1:
+
+            return (
+                str(
+                    result[0]
+                ).strip(),
+                []
+            )
+
+
+        return (
+            "No answer generated.",
+            []
+        )
+
+
+    # --------------------------------------------------------
+    # Plain text
+    # --------------------------------------------------------
+
+    if result is None:
+
+        return (
+            "No answer generated.",
+            []
+        )
+
+
+    return (
+        str(result).strip(),
+        []
+    )
+
+
+# ============================================================
+# ASK RAG
 # ============================================================
 
 def ask_rag(question):
@@ -1403,30 +2357,80 @@ def ask_rag(question):
             []
         )
 
+
+    candidate_id = (
+        st.session_state
+        .candidate
+        .get(
+            "id",
+            "no_candidate"
+        )
+    )
+
+
+    if candidate_id == "no_candidate":
+
+        return (
+            "Please upload and index a CV "
+            "before asking questions.",
+            []
+        )
+
+
+    question = str(
+        question
+    ).strip()
+
+
+    if not question:
+
+        return (
+            "Please enter a question.",
+            []
+        )
+
+
     try:
 
-        candidate_id = candidate["id"]
+        print()
+        print("=" * 60)
+        print("STREAMLIT RAG QUERY")
+        print("=" * 60)
+
+        print(
+            "Candidate:",
+            candidate_id
+        )
+
+        print(
+            "Question:",
+            question
+        )
 
 
         # ----------------------------------------------------
-        # Preferred method
+        # PRIMARY RAG API
         # ----------------------------------------------------
 
-        if hasattr(rag, "ask"):
+        if hasattr(
+            rag,
+            "ask"
+        ):
 
-            try:
-
-                result = rag.ask(
-                    question,
-                    candidate_id=candidate_id
-                )
-
-            except TypeError:
-
-                result = rag.ask(question)
+            result = rag.ask(
+                question,
+                candidate_id=candidate_id
+            )
 
 
-        elif hasattr(rag, "answer_question"):
+        # ----------------------------------------------------
+        # FALLBACK
+        # ----------------------------------------------------
+
+        elif hasattr(
+            rag,
+            "answer_question"
+        ):
 
             try:
 
@@ -1442,7 +2446,14 @@ def ask_rag(question):
                 )
 
 
-        elif hasattr(rag, "query"):
+        # ----------------------------------------------------
+        # FALLBACK
+        # ----------------------------------------------------
+
+        elif hasattr(
+            rag,
+            "query"
+        ):
 
             try:
 
@@ -1453,102 +2464,254 @@ def ask_rag(question):
 
             except TypeError:
 
-                result = rag.query(question)
+                result = rag.query(
+                    question
+                )
 
 
         else:
 
             return (
-                "No compatible RAG query method was found.",
+                "No compatible RAG query "
+                "method was found.",
                 []
             )
 
 
-        # ----------------------------------------------------
-        # Parse result
-        # ----------------------------------------------------
-        #
-        # The RAG backend can return:
-        #   {"answer": "...", "sources": [...]}
-        # or:
-        #   ("answer text", [...])
-        #
-        # NEVER convert the complete tuple to str(), otherwise
-        # Streamlit displays Python tuples/dictionaries in the chat.
-        # ----------------------------------------------------
-
-        def clean_answer(value):
-            """Return clean text for the Streamlit chat."""
-            if value is None:
-                return "No answer generated."
-
-            if isinstance(value, str):
-                # Convert literal escaped newlines to real newlines.
-                value = value.replace("\\n", "\n")
-                return value.strip()
-
-            return str(value).strip()
-
-        if isinstance(result, dict):
-
-            answer = (
-                result.get("answer")
-                or result.get("response")
-                or result.get("text")
-                or result.get("content")
-                or "No answer generated."
+        answer, sources = (
+            normalize_rag_result(
+                result
             )
+        )
 
-            sources = (
-                result.get("sources")
-                or result.get("source_documents")
-                or result.get("documents")
-                or result.get("retrieved_documents")
-                or []
-            )
 
-            return clean_answer(answer), sources
+        print(
+            "Answer generated."
+        )
 
-        # Current RAG backend commonly returns:
-        # (answer, sources)
-        if isinstance(result, (tuple, list)):
 
-            if len(result) >= 2:
-
-                answer = result[0]
-                sources = result[1]
-
-                # Defensive handling for nested results.
-                if isinstance(answer, (tuple, list)) and len(answer) >= 1:
-                    nested_answer = answer[0]
-                    nested_sources = answer[1] if len(answer) > 1 else sources
-
-                    if nested_sources:
-                        sources = nested_sources
-
-                    answer = nested_answer
-
-                if sources is None:
-                    sources = []
-
-                return clean_answer(answer), sources
-
-            if len(result) == 1:
-                return clean_answer(result[0]), []
-
-            return "No answer generated.", []
-
-        # Plain string / other backend response.
-        return clean_answer(result), []
-
+        return (
+            answer,
+            sources
+        )
 
 
     except Exception as e:
+
+        print()
+        print("RAG ERROR:")
+        print(
+            type(e).__name__,
+            str(e)
+        )
 
         return (
             f"RAG error: {e}",
             []
         )
+
+
+# ============================================================
+# DISPLAY SOURCES
+# ============================================================
+
+def display_sources(sources):
+
+    if sources is None:
+        return
+
+    if not isinstance(
+        sources,
+        (list, tuple)
+    ):
+        sources = [sources]
+
+    if not sources:
+        return
+
+    st.markdown(
+        "**📚 Sources**"
+    )
+
+    seen = set()
+
+    current_candidate = st.session_state.get(
+        "candidate",
+        {}
+    )
+
+    if not isinstance(current_candidate, dict):
+        current_candidate = {}
+
+    default_document = current_candidate.get(
+        "document",
+        "Unknown document"
+    )
+
+    for source in sources:
+
+        try:
+
+            source_name = default_document
+            page = "Unknown"
+            score = None
+
+            # ------------------------------------------------------
+            # QDRANT ScoredPoint
+            # ------------------------------------------------------
+            if hasattr(
+                source,
+                "payload"
+            ):
+
+                payload = (
+                    source.payload
+                    or {}
+                )
+
+                if not isinstance(
+                    payload,
+                    dict
+                ):
+                    payload = {}
+
+                source_name = (
+                    payload.get("filename")
+                    or payload.get("document_name")
+                    or payload.get("document")
+                    or default_document
+                )
+
+                page = (
+                    payload.get("page_number")
+                )
+
+                if page is None:
+                    page = payload.get("page")
+
+                if page is None:
+                    page = "Unknown"
+
+                score = getattr(
+                    source,
+                    "score",
+                    None
+                )
+
+            # ------------------------------------------------------
+            # Dictionary source
+            # ------------------------------------------------------
+            elif isinstance(
+                source,
+                dict
+            ):
+
+                source_name = (
+                    source.get("filename")
+                    or source.get("document_name")
+                    or source.get("document")
+                    or source.get("source")
+                    or default_document
+                )
+
+                page = (
+                    source.get("page_number")
+                    if source.get("page_number") is not None
+                    else source.get("page")
+                )
+
+                if page is None:
+                    page = "Unknown"
+
+                score = source.get("score")
+
+            # ------------------------------------------------------
+            # Object with useful attributes
+            # ------------------------------------------------------
+            else:
+
+                source_name = (
+                    getattr(source, "filename", None)
+                    or getattr(source, "document_name", None)
+                    or getattr(source, "document", None)
+                    or default_document
+                )
+
+                page = (
+                    getattr(source, "page_number", None)
+                    or getattr(source, "page", None)
+                    or "Unknown"
+                )
+
+                score = getattr(
+                    source,
+                    "score",
+                    None
+                )
+
+            # ------------------------------------------------------
+            # Duplicate removal
+            # ------------------------------------------------------
+            source_key = (
+                str(source_name),
+                str(page)
+            )
+
+            if source_key in seen:
+                continue
+
+            seen.add(
+                source_key
+            )
+
+            # ------------------------------------------------------
+            # Score
+            # ------------------------------------------------------
+            score_text = ""
+
+            if score is not None:
+
+                try:
+
+                    score_text = (
+                        f" · Relevance: "
+                        f"{float(score):.3f}"
+                    )
+
+                except Exception:
+                    pass
+
+            safe_name = html.escape(
+                str(source_name)
+            )
+
+            safe_page = html.escape(
+                str(page)
+            )
+
+            st.html(
+                f"""
+<div class="source-card">
+
+    <div class="source-name">
+        📄 {safe_name}
+    </div>
+
+    <div class="source-page">
+        Page {safe_page}
+        {score_text}
+    </div>
+
+</div>
+"""
+            )
+
+        except Exception as e:
+
+            print(
+                f"Source display error: "
+                f"{type(e).__name__}: {e}"
+            )
 
 
 # ============================================================
@@ -1582,6 +2745,7 @@ if quick_question:
         }
     )
 
+
     st.rerun()
 
 
@@ -1589,7 +2753,8 @@ if quick_question:
 # CHAT SECTION
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="section">
 
     <div class="section-title">
@@ -1602,10 +2767,8 @@ st.html("""
     </div>
 
 </div>
-
-<div class="chat-panel">
-</div>
-""")
+"""
+)
 
 
 # ============================================================
@@ -1623,90 +2786,17 @@ for message in st.session_state.messages:
         )
 
 
-        if message["role"] == "assistant":
+        if (
+            message["role"]
+            == "assistant"
+        ):
 
-            sources = message.get(
-                "sources",
-                []
+            display_sources(
+                message.get(
+                    "sources",
+                    []
+                )
             )
-
-
-            if sources:
-
-                st.markdown("**📚 Sources**")
-
-
-                for source in sources:
-
-                    try:
-
-                        if hasattr(
-                            source,
-                            "payload"
-                        ):
-
-                            payload = source.payload
-
-                            source_name = (
-                                payload.get("document_name")
-                                or payload.get("document")
-                                or payload.get("filename")
-                                or payload.get("file_name")
-                                or candidate["document"]
-                            )
-
-                            page = (
-                                payload.get("page_number")
-                                or payload.get("page")
-                                or payload.get("page_num")
-                                or "Unknown"
-                            )
-
-
-                        elif isinstance(
-                            source,
-                            dict
-                        ):
-
-                            source_name = (
-                                source.get("document_name")
-                                or source.get("document")
-                                or source.get("filename")
-                                or source.get("file_name")
-                                or candidate["document"]
-                            )
-
-                            page = (
-                                source.get("page_number")
-                                or source.get("page")
-                                or source.get("page_num")
-                                or "Unknown"
-                            )
-
-                        else:
-
-                            source_name = str(source)
-
-                            page = "Unknown"
-
-
-                        st.html(f"""
-                        <div class="source-card">
-
-                            <div class="source-name">
-                                📄 {source_name}
-                            </div>
-
-                            <div class="source-page">
-                                Page {page}
-                            </div>
-
-                        </div>
-                        """)
-
-                    except Exception:
-
-                        pass
 
 
 # ============================================================
@@ -1753,7 +2843,8 @@ if question:
 # FOOTER
 # ============================================================
 
-st.html("""
+st.html(
+    """
 <div class="footer">
 
     AI CV Analyzer
@@ -1762,49 +2853,12 @@ st.html("""
     &nbsp; • &nbsp;
     Qdrant
     &nbsp; • &nbsp;
-    Reranker
+    CrossEncoder Reranker
     &nbsp; • &nbsp;
     Ollama
     &nbsp; • &nbsp;
     Llama 3.2
 
 </div>
-""")
-
-
-# ============================================================
-# SIDEBAR — SYSTEM INFORMATION ONLY
-# ============================================================
-
-with st.sidebar:
-
-    st.markdown("## ⚙️ System")
-
-    st.success("● Qdrant Connected")
-
-    st.success("● Ollama Connected")
-
-    st.success("● Reranker Loaded")
-
-    st.info("🤖 Llama 3.2 · 3B")
-
-    st.info("🔢 384-dimensional embeddings")
-
-    st.markdown("---")
-
-    st.markdown("### 👤 Candidate")
-
-    st.write(candidate["name"])
-
-    st.caption(candidate["id"])
-
-    st.markdown("---")
-
-    if st.button(
-        "🗑️ Clear Chat",
-        use_container_width=True
-    ):
-
-        st.session_state.messages = []
-
-        st.rerun()
+"""
+)

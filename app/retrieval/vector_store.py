@@ -1,8 +1,26 @@
+"""
+Qdrant Cloud Vector Store
+AI CV Analyzer
+
+Provides:
+- Qdrant Cloud connection
+- Collection creation
+- Payload indexes
+- Vector insertion
+- Vector search
+- Candidate-specific search
+- Candidate listing
+- Candidate/document deletion
+- Collection statistics
+"""
+
 from pathlib import Path
-import re
+import os
+import uuid
+
+from dotenv import load_dotenv
 
 from qdrant_client import QdrantClient
-
 from qdrant_client.models import (
     VectorParams,
     Distance,
@@ -10,8 +28,61 @@ from qdrant_client.models import (
     Filter,
     FieldCondition,
     MatchValue,
+    PayloadSchemaType,
 )
 
+
+# ============================================================
+# PROJECT ROOT / ENVIRONMENT
+# ============================================================
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+ENV_FILE = PROJECT_ROOT / ".env"
+
+load_dotenv(
+    dotenv_path=ENV_FILE,
+    override=True
+)
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+QDRANT_URL = os.getenv("QDRANT_URL")
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
+
+COLLECTION_NAME = "cv_documents"
+
+VECTOR_SIZE = 384
+
+DISTANCE = Distance.COSINE
+
+
+# ============================================================
+# VALIDATE ENVIRONMENT
+# ============================================================
+
+if not QDRANT_URL:
+
+    raise ValueError(
+        f"QDRANT_URL is not set.\n"
+        f"Expected .env file at:\n{ENV_FILE}"
+    )
+
+
+if not QDRANT_API_KEY:
+
+    raise ValueError(
+        f"QDRANT_API_KEY is not set.\n"
+        f"Expected .env file at:\n{ENV_FILE}"
+    )
+
+
+# ============================================================
+# VECTOR STORE
+# ============================================================
 
 class VectorStore:
 
@@ -21,24 +92,60 @@ class VectorStore:
 
     def __init__(self):
 
-        print("Initializing Vector Store...")
-
-        self.path = Path(
-            "data/qdrant"
+        print(
+            "Initializing Qdrant Cloud Vector Store..."
         )
 
-        self.path.mkdir(
-            parents=True,
-            exist_ok=True
+        print(
+            f"Connecting to Qdrant Cloud: "
+            f"{QDRANT_URL}"
         )
-
-        self.collection_name = "cv_documents"
 
         self.client = QdrantClient(
-            path=str(self.path)
+
+            url=QDRANT_URL,
+
+            api_key=QDRANT_API_KEY,
+
+            timeout=60,
+
         )
 
+        # ----------------------------------------------------
+        # Test connection
+        # ----------------------------------------------------
+
+        try:
+
+            self.client.get_collections()
+
+            print(
+                "Qdrant Cloud connection successful!"
+            )
+
+        except Exception as e:
+
+            print(
+                "Qdrant Cloud connection failed."
+            )
+
+            raise RuntimeError(
+                f"Could not connect to Qdrant Cloud: {e}"
+            )
+
+        self.collection_name = COLLECTION_NAME
+
+        # ----------------------------------------------------
+        # Create collection if required
+        # ----------------------------------------------------
+
         self.create_collection()
+
+        # ----------------------------------------------------
+        # Create payload indexes
+        # ----------------------------------------------------
+
+        self.create_payload_indexes()
 
         print(
             "Vector Store ready!"
@@ -51,36 +158,44 @@ class VectorStore:
 
     def create_collection(self):
 
-        collections = [
+        try:
 
-            c.name
+            collections = (
+                self.client
+                .get_collections()
+                .collections
+            )
 
-            for c in self.client
-            .get_collections()
-            .collections
+            collection_names = [
+                collection.name
+                for collection in collections
+            ]
 
-        ]
+            if self.collection_name in collection_names:
 
-        if self.collection_name not in collections:
+                print(
+                    f"Collection already exists: "
+                    f"{self.collection_name}"
+                )
+
+                return
 
             print(
-                "Creating Qdrant collection..."
+                f"Creating Qdrant collection: "
+                f"{self.collection_name}"
             )
 
             self.client.create_collection(
 
-                collection_name=
-                    self.collection_name,
+                collection_name=self.collection_name,
 
-                vectors_config=
-                    VectorParams(
+                vectors_config=VectorParams(
 
-                        size=384,
+                    size=VECTOR_SIZE,
 
-                        distance=
-                            Distance.COSINE
+                    distance=DISTANCE,
 
-                    )
+                ),
 
             )
 
@@ -88,61 +203,118 @@ class VectorStore:
                 "Collection created!"
             )
 
+        except Exception as e:
+
+            # ------------------------------------------------
+            # Another process may have created it between
+            # checking and creating.
+            # ------------------------------------------------
+
+            try:
+
+                collections = (
+                    self.client
+                    .get_collections()
+                    .collections
+                )
+
+                collection_names = [
+                    collection.name
+                    for collection in collections
+                ]
+
+                if self.collection_name in collection_names:
+
+                    print(
+                        f"Collection already exists: "
+                        f"{self.collection_name}"
+                    )
+
+                    return
+
+            except Exception:
+
+                pass
+
+            raise RuntimeError(
+                f"Could not create Qdrant collection: {e}"
+            )
+
 
     # ========================================================
-    # CREATE CANDIDATE ID
+    # PAYLOAD INDEXES
     # ========================================================
 
-    @staticmethod
-    def create_candidate_id(
-        candidate_name
-    ):
+    def create_payload_indexes(self):
 
-        """
-        Convert candidate/document name into
-        a stable identifier.
-
-        Example:
-
-        Zakir Hussain CV.pdf
-
-        becomes:
-
-        zakir_hussain_cv
-        """
-
-        name = str(
-            candidate_name
+        print(
+            "\nChecking Qdrant payload indexes..."
         )
 
-        # Remove extension
+        fields = [
 
-        name = re.sub(
-            r"\.pdf$",
-            "",
-            name,
-            flags=re.IGNORECASE
-        )
+            "candidate_id",
 
-        # Replace non-alphanumeric characters
+            "candidate_name",
 
-        name = re.sub(
-            r"[^a-zA-Z0-9]+",
-            "_",
-            name
-        )
+            "filename",
 
-        # Remove leading/trailing underscores
+            "document_id",
 
-        name = name.strip(
-            "_"
-        )
+            "document_name",
 
-        # Lowercase
+            "page_number",
 
-        name = name.lower()
+        ]
 
-        return name
+        for field_name in fields:
+
+            try:
+
+                self.client.create_payload_index(
+
+                    collection_name=self.collection_name,
+
+                    field_name=field_name,
+
+                    field_schema=PayloadSchemaType.KEYWORD,
+
+                    wait=True,
+
+                )
+
+                print(
+                    f"✓ Payload index ready: "
+                    f"{field_name}"
+                )
+
+            except Exception as e:
+
+                error_text = str(e).lower()
+
+                if (
+
+                    "already exists"
+                    in error_text
+
+                    or
+
+                    "index exists"
+                    in error_text
+
+                ):
+
+                    print(
+                        f"✓ Payload index already exists: "
+                        f"{field_name}"
+                    )
+
+                else:
+
+                    print(
+                        f"Warning: Could not create index "
+                        f"'{field_name}': {e}"
+                    )
 
 
     # ========================================================
@@ -150,164 +322,220 @@ class VectorStore:
     # ========================================================
 
     def add_vectors(
-
         self,
-
         vectors,
-
-        documents,
-
-        candidate_id=None,
-
-        candidate_name=None
-
+        payloads,
+        ids=None,
     ):
 
-        """
-        Add vectors belonging to a candidate.
+        if vectors is None:
 
-        If candidate_id/name are not provided, they are
-        automatically derived from the document metadata.
-        """
+            return 0
 
-        # ----------------------------------------------------
-        # Determine candidate name
-        # ----------------------------------------------------
+        if len(vectors) == 0:
 
-        if not candidate_name:
+            return 0
 
-            if documents:
+        if payloads is None:
 
-                first_metadata = documents[0].get(
-                    "metadata",
-                    {}
-                )
-
-                candidate_name = first_metadata.get(
-                    "source",
-                    "Unknown Candidate"
-                )
-
-            else:
-
-                candidate_name = (
-                    "Unknown Candidate"
-                )
-
-
-        # ----------------------------------------------------
-        # Determine candidate ID
-        # ----------------------------------------------------
-
-        if not candidate_id:
-
-            candidate_id = (
-                self.create_candidate_id(
-                    candidate_name
-                )
+            raise ValueError(
+                "payloads cannot be None."
             )
 
+        if len(vectors) != len(payloads):
 
-        print(
-            f"Candidate: {candidate_name}"
-        )
+            raise ValueError(
+                "vectors and payloads must have "
+                "the same length."
+            )
 
-        print(
-            f"Candidate ID: {candidate_id}"
-        )
+        # ----------------------------------------------------
+        # Generate IDs
+        # ----------------------------------------------------
 
+        if ids is None:
+
+            ids = [
+
+                str(uuid.uuid4())
+
+                for _ in vectors
+
+            ]
+
+        if len(ids) != len(vectors):
+
+            raise ValueError(
+                "ids and vectors must have "
+                "the same length."
+            )
 
         points = []
 
-
-        # ====================================================
-        # CREATE POINTS
-        # ====================================================
-
-        for i, vector in enumerate(
-            vectors
+        for vector, payload, point_id in zip(
+            vectors,
+            payloads,
+            ids
         ):
 
-            doc = documents[i]
+            # ------------------------------------------------
+            # Convert NumPy/list-like vector to normal list.
+            #
+            # IMPORTANT:
+            # Never use:
+            #
+            #     if not vector
+            #
+            # on NumPy arrays.
+            #
+            # That causes:
+            #
+            # ValueError:
+            # The truth value of an array with more than
+            # one element is ambiguous.
+            # ------------------------------------------------
 
-            metadata = doc.get(
+            vector = list(vector)
+
+            # ------------------------------------------------
+            # Validate vector dimension
+            # ------------------------------------------------
+
+            if len(vector) != VECTOR_SIZE:
+
+                raise ValueError(
+
+                    f"Invalid vector dimension: "
+                    f"{len(vector)}. "
+
+                    f"Expected {VECTOR_SIZE}."
+
+                )
+
+            # ------------------------------------------------
+            # Ensure payload is dictionary
+            # ------------------------------------------------
+
+            if payload is None:
+
+                payload = {}
+
+            if not isinstance(payload, dict):
+
+                payload = dict(payload)
+
+            else:
+
+                payload = dict(payload)
+
+            # ------------------------------------------------
+            # Flatten metadata
+            # ------------------------------------------------
+
+            metadata = payload.get(
                 "metadata",
                 {}
             )
 
+            if isinstance(metadata, dict):
 
-            if not isinstance(
-                metadata,
-                dict
-            ):
+                source = (
 
-                metadata = {}
+                    metadata.get("source")
 
+                    or
+
+                    metadata.get("filename")
+
+                    or
+
+                    metadata.get("document_name")
+
+                )
+
+                page = (
+
+                    metadata.get("page")
+
+                    or
+
+                    metadata.get("page_number")
+
+                )
+
+                if (
+
+                    source
+
+                    and
+
+                    not payload.get("document_name")
+
+                ):
+
+                    payload["document_name"] = str(
+                        source
+                    )
+
+                if (
+
+                    source
+
+                    and
+
+                    not payload.get("filename")
+
+                ):
+
+                    payload["filename"] = str(
+                        source
+                    )
+
+                if (
+
+                    page is not None
+
+                    and
+
+                    not payload.get("page_number")
+
+                ):
+
+                    payload["page_number"] = page
 
             # ------------------------------------------------
-            # Document name
+            # Normalize candidate metadata
             # ------------------------------------------------
 
-            document_name = metadata.get(
-                "source",
-                candidate_name
-            )
+            if payload.get("candidate_id") is not None:
 
+                payload["candidate_id"] = str(
+                    payload["candidate_id"]
+                )
 
-            # ------------------------------------------------
-            # Page number
-            # ------------------------------------------------
+            if payload.get("candidate_name") is not None:
 
-            page_number = metadata.get(
-                "page",
-                "Unknown"
-            )
+                payload["candidate_name"] = str(
+                    payload["candidate_name"]
+                )
 
+            if payload.get("filename") is not None:
 
-            # ------------------------------------------------
-            # Payload
-            # ------------------------------------------------
+                payload["filename"] = str(
+                    payload["filename"]
+                )
 
-            payload = {
+            if payload.get("document_id") is not None:
 
-                "text":
-                    doc.get(
-                        "text",
-                        ""
-                    ),
+                payload["document_id"] = str(
+                    payload["document_id"]
+                )
 
-                "document_name":
-                    document_name,
+            if payload.get("document_name") is not None:
 
-                "page_number":
-                    page_number,
-
-                "candidate_id":
-                    candidate_id,
-
-                "candidate_name":
-                    candidate_name
-
-            }
-
-
-            # ------------------------------------------------
-            # Point ID
-            # ------------------------------------------------
-
-            #
-            # DO NOT use i.
-            #
-            # Every vector needs a unique ID so another
-            # candidate cannot overwrite it.
-            #
-
-            import uuid
-
-            point_id = str(
-                uuid.uuid4()
-            )
-
+                payload["document_name"] = str(
+                    payload["document_name"]
+                )
 
             points.append(
 
@@ -317,90 +545,217 @@ class VectorStore:
 
                     vector=vector,
 
-                    payload=payload
+                    payload=payload,
 
                 )
 
             )
 
-
-        # ====================================================
-        # INSERT
-        # ====================================================
+        print(
+            f"Uploading {len(points)} vectors "
+            f"to Qdrant Cloud..."
+        )
 
         self.client.upsert(
 
-            collection_name=
-                self.collection_name,
+            collection_name=self.collection_name,
 
-            points=points
+            points=points,
+
+            wait=True,
 
         )
-
 
         print(
-            f"{len(points)} vectors inserted "
-            f"into Qdrant"
+            f"Successfully stored "
+            f"{len(points)} vectors."
         )
 
-
-        return {
-
-            "candidate_id":
-                candidate_id,
-
-            "candidate_name":
-                candidate_name,
-
-            "vectors":
-                len(points)
-
-        }
+        return len(points)
 
 
     # ========================================================
-    # SEARCH ALL
+    # SEARCH ALL DOCUMENTS
     # ========================================================
 
     def search(
-
         self,
-
         query_vector,
-
-        limit=5
-
+        limit=5,
     ):
 
-        results = self.client.query_points(
+        # ----------------------------------------------------
+        # IMPORTANT:
+        # query_vector can be a NumPy array.
+        #
+        # NEVER write:
+        #
+        #     if not query_vector
+        #
+        # because NumPy raises:
+        #
+        # ValueError:
+        # The truth value of an array with more than one
+        # element is ambiguous.
+        # ----------------------------------------------------
 
-            collection_name=
-                self.collection_name,
+        if query_vector is None:
 
-            query=query_vector,
+            return []
 
-            limit=limit
+        try:
 
-        )
+            if len(query_vector) == 0:
 
-        return results.points
+                return []
+
+        except TypeError:
+
+            return []
+
+        query_vector = list(query_vector)
+
+        # ----------------------------------------------------
+        # Validate vector dimension
+        # ----------------------------------------------------
+
+        if len(query_vector) != VECTOR_SIZE:
+
+            raise ValueError(
+
+                f"Invalid query vector dimension: "
+                f"{len(query_vector)}. "
+
+                f"Expected {VECTOR_SIZE}."
+
+            )
+
+        # ----------------------------------------------------
+        # Validate limit
+        # ----------------------------------------------------
+
+        try:
+
+            limit = int(limit)
+
+        except Exception:
+
+            limit = 5
+
+        if limit <= 0:
+
+            return []
+
+        # ----------------------------------------------------
+        # Qdrant search
+        # ----------------------------------------------------
+
+        try:
+
+            response = self.client.query_points(
+
+                collection_name=self.collection_name,
+
+                query=query_vector,
+
+                limit=limit,
+
+                with_payload=True,
+
+                with_vectors=False,
+
+            )
+
+            return response.points
+
+        except Exception as e:
+
+            print(
+                f"Qdrant search error: {e}"
+            )
+
+            raise
 
 
     # ========================================================
-    # SEARCH SPECIFIC CANDIDATE
+    # SEARCH ONE CANDIDATE
     # ========================================================
 
     def search_candidate(
-
         self,
-
         query_vector,
-
         candidate_id,
-
-        limit=5
-
+        limit=5,
     ):
+
+        # ----------------------------------------------------
+        # Safe NumPy handling
+        # ----------------------------------------------------
+
+        if query_vector is None:
+
+            return []
+
+        try:
+
+            if len(query_vector) == 0:
+
+                return []
+
+        except TypeError:
+
+            return []
+
+        if candidate_id is None:
+
+            return []
+
+        candidate_id = str(
+            candidate_id
+        ).strip()
+
+        if not candidate_id:
+
+            return []
+
+        query_vector = list(
+            query_vector
+        )
+
+        # ----------------------------------------------------
+        # Validate vector dimension
+        # ----------------------------------------------------
+
+        if len(query_vector) != VECTOR_SIZE:
+
+            raise ValueError(
+
+                f"Invalid query vector dimension: "
+                f"{len(query_vector)}. "
+
+                f"Expected {VECTOR_SIZE}."
+
+            )
+
+        # ----------------------------------------------------
+        # Validate limit
+        # ----------------------------------------------------
+
+        try:
+
+            limit = int(limit)
+
+        except Exception:
+
+            limit = 5
+
+        if limit <= 0:
+
+            return []
+
+        # ----------------------------------------------------
+        # Candidate filter
+        # ----------------------------------------------------
 
         candidate_filter = Filter(
 
@@ -411,8 +766,10 @@ class VectorStore:
                     key="candidate_id",
 
                     match=MatchValue(
+
                         value=candidate_id
-                    )
+
+                    ),
 
                 )
 
@@ -420,101 +777,233 @@ class VectorStore:
 
         )
 
+        # ----------------------------------------------------
+        # Search Qdrant
+        # ----------------------------------------------------
 
-        results = self.client.query_points(
+        try:
 
-            collection_name=
-                self.collection_name,
+            print(
+                f"Searching Qdrant for candidate: "
+                f"{candidate_id}"
+            )
 
-            query=query_vector,
+            response = self.client.query_points(
 
-            query_filter=
-                candidate_filter,
+                collection_name=self.collection_name,
 
-            limit=limit
+                query=query_vector,
 
-        )
+                query_filter=candidate_filter,
 
+                limit=limit,
 
-        return results.points
+                with_payload=True,
+
+                with_vectors=False,
+
+            )
+
+            return response.points
+
+        except Exception as e:
+
+            print(
+                f"Qdrant candidate search error: {e}"
+            )
+
+            raise
 
 
     # ========================================================
-    # GET CANDIDATES
+    # GET ALL CANDIDATES
     # ========================================================
 
     def get_candidates(self):
-
-        """
-        Return:
-
-            {
-                candidate_id: candidate_name
-            }
-        """
 
         candidates = {}
 
         offset = None
 
-
         while True:
 
-            result = self.client.scroll(
+            records, next_offset = (
 
-                collection_name=
-                    self.collection_name,
+                self.client.scroll(
 
-                limit=100,
+                    collection_name=self.collection_name,
 
-                offset=offset,
+                    scroll_filter=None,
 
-                with_payload=True,
+                    limit=100,
 
-                with_vectors=False
+                    offset=offset,
+
+                    with_payload=True,
+
+                    with_vectors=False,
+
+                )
 
             )
 
-
-            points, next_offset = result
-
-
-            for point in points:
+            for record in records:
 
                 payload = (
-                    point.payload or {}
+
+                    record.payload
+
+                    or {}
+
                 )
 
+                if not isinstance(
+                    payload,
+                    dict
+                ):
+
+                    continue
 
                 candidate_id = payload.get(
                     "candidate_id"
                 )
 
-
                 candidate_name = payload.get(
                     "candidate_name"
                 )
 
+                if not candidate_id:
 
-                if (
-                    candidate_id
-                    and candidate_name
-                ):
+                    continue
 
-                    candidates[
-                        candidate_id
-                    ] = candidate_name
+                if not candidate_name:
 
+                    candidate_name = candidate_id
+
+                candidates[
+                    str(candidate_id)
+                ] = str(candidate_name)
 
             if next_offset is None:
 
                 break
 
+            offset = next_offset
+
+        return candidates
+
+
+    # ========================================================
+    # GET CANDIDATE DOCUMENTS
+    # ========================================================
+
+    def get_candidate_documents(
+        self,
+        candidate_id,
+    ):
+
+        documents = {}
+
+        if not candidate_id:
+
+            return documents
+
+        candidate_id = str(
+            candidate_id
+        )
+
+        candidate_filter = Filter(
+
+            must=[
+
+                FieldCondition(
+
+                    key="candidate_id",
+
+                    match=MatchValue(
+
+                        value=candidate_id
+
+                    ),
+
+                )
+
+            ]
+
+        )
+
+        offset = None
+
+        while True:
+
+            records, next_offset = (
+
+                self.client.scroll(
+
+                    collection_name=self.collection_name,
+
+                    scroll_filter=candidate_filter,
+
+                    limit=100,
+
+                    offset=offset,
+
+                    with_payload=True,
+
+                    with_vectors=False,
+
+                )
+
+            )
+
+            for record in records:
+
+                payload = (
+
+                    record.payload
+
+                    or {}
+
+                )
+
+                if not isinstance(
+                    payload,
+                    dict
+                ):
+
+                    continue
+
+                document_id = payload.get(
+                    "document_id"
+                )
+
+                filename = payload.get(
+                    "filename"
+                )
+
+                if not document_id:
+
+                    continue
+
+                documents[
+                    str(document_id)
+                ] = (
+
+                    str(filename)
+
+                    if filename
+
+                    else str(document_id)
+
+                )
+
+            if next_offset is None:
+
+                break
 
             offset = next_offset
 
-
-        return candidates
+        return documents
 
 
     # ========================================================
@@ -522,12 +1011,22 @@ class VectorStore:
     # ========================================================
 
     def delete_candidate(
-
         self,
-
-        candidate_id
-
+        candidate_id,
     ):
+
+        if not candidate_id:
+
+            return
+
+        candidate_id = str(
+            candidate_id
+        )
+
+        print(
+            f"Deleting existing vectors for: "
+            f"{candidate_id}"
+        )
 
         candidate_filter = Filter(
 
@@ -538,8 +1037,10 @@ class VectorStore:
                     key="candidate_id",
 
                     match=MatchValue(
+
                         value=candidate_id
-                    )
+
+                    ),
 
                 )
 
@@ -547,16 +1048,203 @@ class VectorStore:
 
         )
 
+        try:
 
-        self.client.delete(
+            self.client.delete(
 
-            collection_name=
-                self.collection_name,
+                collection_name=self.collection_name,
 
-            points_selector=
-                candidate_filter
+                points_selector=candidate_filter,
+
+                wait=True,
+
+            )
+
+            print(
+                "✓ Existing candidate vectors "
+                "removed (if any)."
+            )
+
+        except Exception as e:
+
+            print(
+                f"Warning while deleting candidate: "
+                f"{e}"
+            )
+
+
+    # ========================================================
+    # DELETE DOCUMENT
+    # ========================================================
+
+    def delete_document(
+        self,
+        document_id,
+    ):
+
+        if not document_id:
+
+            return
+
+        document_id = str(
+            document_id
+        )
+
+        document_filter = Filter(
+
+            must=[
+
+                FieldCondition(
+
+                    key="document_id",
+
+                    match=MatchValue(
+
+                        value=document_id
+
+                    ),
+
+                )
+
+            ]
 
         )
+
+        try:
+
+            self.client.delete(
+
+                collection_name=self.collection_name,
+
+                points_selector=document_filter,
+
+                wait=True,
+
+            )
+
+        except Exception as e:
+
+            print(
+                f"Warning while deleting document: "
+                f"{e}"
+            )
+
+
+    # ========================================================
+    # COLLECTION INFORMATION
+    # ========================================================
+
+    def get_collection_info(self):
+
+        try:
+
+            return self.client.get_collection(
+
+                self.collection_name
+
+            )
+
+        except Exception as e:
+
+            print(
+                f"Could not get collection info: "
+                f"{e}"
+            )
+
+            return None
+
+
+    # ========================================================
+    # VECTOR COUNT
+    # ========================================================
+
+    def count_vectors(self):
+
+        try:
+
+            result = self.client.count(
+
+                collection_name=self.collection_name,
+
+                exact=True,
+
+            )
+
+            return result.count
+
+        except Exception as e:
+
+            print(
+                f"Could not count vectors: "
+                f"{e}"
+            )
+
+            return 0
+
+
+    # ========================================================
+    # COLLECTION EXISTS
+    # ========================================================
+
+    def collection_exists(self):
+
+        try:
+
+            collections = (
+
+                self.client
+                .get_collections()
+                .collections
+
+            )
+
+            names = [
+
+                collection.name
+
+                for collection in collections
+
+            ]
+
+            return (
+                self.collection_name
+                in names
+            )
+
+        except Exception:
+
+            return False
+
+
+    # ========================================================
+    # CLEAR COLLECTION
+    # ========================================================
+
+    def clear_collection(self):
+
+        print(
+            f"Deleting collection: "
+            f"{self.collection_name}"
+        )
+
+        try:
+
+            self.client.delete_collection(
+
+                self.collection_name
+
+            )
+
+            print(
+                "Collection deleted."
+            )
+
+        except Exception as e:
+
+            print(
+                f"Could not delete collection: "
+                f"{e}"
+            )
 
 
     # ========================================================
@@ -572,3 +1260,123 @@ class VectorStore:
         except Exception:
 
             pass
+
+
+# ============================================================
+# TEST
+# ============================================================
+
+if __name__ == "__main__":
+
+    print()
+
+    print(
+        "=" * 60
+    )
+
+    print(
+        "QDRANT VECTOR STORE TEST"
+    )
+
+    print(
+        "=" * 60
+    )
+
+    print(
+        f"Project root: {PROJECT_ROOT}"
+    )
+
+    print(
+        f".env file: {ENV_FILE}"
+    )
+
+    print(
+        f".env exists: "
+        f"{ENV_FILE.exists()}"
+    )
+
+    print(
+        f"QDRANT_URL loaded: "
+        f"{bool(QDRANT_URL)}"
+    )
+
+    print(
+        f"QDRANT_API_KEY loaded: "
+        f"{bool(QDRANT_API_KEY)}"
+    )
+
+    store = None
+
+    try:
+
+        store = VectorStore()
+
+        print()
+
+        print(
+            "=" * 60
+        )
+
+        print(
+            "COLLECTION INFORMATION"
+        )
+
+        print(
+            "=" * 60
+        )
+
+        print(
+            "Collection:",
+            store.collection_name
+        )
+
+        print(
+            "Vectors:",
+            store.count_vectors()
+        )
+
+        print(
+            "\nCandidates:"
+        )
+
+        candidates = (
+            store.get_candidates()
+        )
+
+        if candidates:
+
+            for (
+                candidate_id,
+                candidate_name
+            ) in candidates.items():
+
+                print(
+                    f"  {candidate_name} "
+                    f"({candidate_id})"
+                )
+
+        else:
+
+            print(
+                "  No candidates indexed."
+            )
+
+        print()
+
+        print(
+            "=" * 60
+        )
+
+        print(
+            "VECTOR STORE TEST COMPLETE"
+        )
+
+        print(
+            "=" * 60
+        )
+
+    finally:
+
+        if store:
+
+            store.close()
