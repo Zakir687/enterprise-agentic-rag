@@ -1425,7 +1425,7 @@ st.html(
 
             Upload a candidate CV and ask natural-language
             questions. The system combines semantic search,
-            vector retrieval, reranking and a local LLM
+            vector retrieval, reranking and Gemini AI
             to generate evidence-based answers.
 
         </div>
@@ -1449,7 +1449,7 @@ st.html(
             </span>
 
             <span class="hero-pill">
-                🤖 Ollama
+                ✨ Gemini 3.6 Flash
             </span>
 
         </div>
@@ -1750,7 +1750,7 @@ with st.sidebar:
         )
 
         st.success(
-            "● Ollama Connected"
+            "● Gemini Connected"
         )
 
         st.success(
@@ -1772,7 +1772,7 @@ with st.sidebar:
             )
 
     st.info(
-        "🤖 Llama 3.2 · 3B"
+        "✨ Gemini 3.6 Flash"
     )
 
     st.info(
@@ -2855,9 +2855,9 @@ st.html(
     &nbsp; • &nbsp;
     CrossEncoder Reranker
     &nbsp; • &nbsp;
-    Ollama
+    Gemini
     &nbsp; • &nbsp;
-    Llama 3.2
+    Gemini 3.6 Flash
 
 </div>
 """
